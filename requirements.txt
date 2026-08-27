@@ -1,0 +1,11 @@
+# Dependencies - VRA Zonification (elevation + slope + NDVI)
+# Tested with Python 3.12 (Windows): numpy 2.5.2, pandas 3.0.5, scipy 1.18.0,
+# rasterio 1.5.1, geopandas 1.1.4, shapely 2.1.2, matplotlib 3.11.1, jenkspy 0.4.1
+numpy>=2.0
+pandas>=2.2
+scipy>=1.13
+rasterio>=1.4
+geopandas>=1.0
+shapely>=2.0
+matplotlib>=3.9
+jenkspy>=0.4
