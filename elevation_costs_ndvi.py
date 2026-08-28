@@ -52,7 +52,7 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG = {
     # --- input -------------------------------------------------------------
     "data_folder": BASE_DIR / "data",
-    "field": "final_zonification_boundary_green2.shp",   # field polygon
+    "field": "rice.shp",                                  # field polygon
     "elevation": "contour1_elevation_gee.tif",            # DEM (Copernicus GLO-30 via GEE)
     "slope": "contour1_slope_gee.tif",                    # slope in degrees (derived from DEM)
     "ndvi": "ndvi_rice_2025_12_18.tif",                   # NDVI Sentinel-2 (if missing, ndvi_*.tif is searched)
@@ -72,7 +72,12 @@ CONFIG = {
     "slope_focal_window": 7,          # 7x7 moving average over slope
     "average_radius_px": 2,           # NDVI: 2 -> 5x5 window
     "filling_passes": 10,             # NDVI: hole-filling passes
-    "modal_window_px": 3,             # modal filter: 3 -> 7x7 window
+    "modal_window_px": 6,             # modal filter radius: 6 -> 13x13 window
+    "combined_gaussian_sigma": 2.0,   # Gaussian smoothing before Jenks cuts
+    "combined_fill_window": 5,        # 5x5 window used to close residual NaN gaps
+    "combined_fill_passes": 5,        # fill passes (e.g. leftover cloud-shadow gaps in NDVI)
+    "polygon_simplify_tolerance_m": 3.0,   # post-smoothing vertex reduction in UTM
+    "polygon_smooth_buffer_m": 25.0,       # morphological edge rounding in UTM (~1x DEM pixel)
     # --- prescription / costs -----------------------------------------------
     "input_price": 1.5,                                    # USD/kg
     "vra_doses": {"Low": 30, "Medium": 60, "High": 100},    # kg/ha by zone
@@ -99,12 +104,19 @@ def _print_title(text):
 
 def _plot_raster(fig, ax, data, transform, cmap, title, vmin=None, vmax=None,
                   cbar_label=None):
-    """Clean raster map: no axes, thin frame, optional colorbar."""
+    """Clean raster map: no axes, thin frame, optional colorbar.
+
+    interpolation="bilinear" is purely a rendering choice for imshow - it
+    smooths how pixels are drawn on screen, it does not touch `data` or any
+    upstream calculation. At the DEM's native 30 m resolution the raw pixel
+    grid looks blocky on a ~178 ha field; this only affects the picture.
+    """
     height, width = data.shape
     left, bottom, right, top = array_bounds(height, width, transform)
     im = ax.imshow(
         np.ma.masked_invalid(data), cmap=cmap,
         extent=[left, right, bottom, top], vmin=vmin, vmax=vmax,
+        interpolation="bilinear",
     )
     ax.set_aspect("equal")
     ax.axis("off")
@@ -255,6 +267,15 @@ def step_3_indices(cfg, field, elev, elev_smooth, slope_smooth, ndvi_field):
     w = cfg["weights"]
     combined_index = w["elevation"] * elev_n + w["slope"] * slope_n + w["ndvi"] * ndvi_n
     combined_index = gu.clip_to_field(combined_index, elev["transform"], field)
+    # Close residual internal NaN gaps (e.g. a leftover cloud-shadow edge in NDVI
+    # that the earlier NDVI hole-filling didn't fully reach) so the final
+    # classification doesn't leave small unclassified holes inside the field.
+    # na_only=True never overwrites a pixel that already has a valid value.
+    for _ in range(cfg["combined_fill_passes"]):
+        combined_index = gu.focal_mean(combined_index, cfg["combined_fill_window"], na_only=True)
+    combined_index = gu.clip_to_field(combined_index, elev["transform"], field)
+    combined_index = gu.gaussian_smooth(combined_index, cfg["combined_gaussian_sigma"])
+    combined_index = gu.clip_to_field(combined_index, elev["transform"], field)
 
     tw = cfg["topo_weights"]
     topo_index = tw["elevation"] * elev_n + tw["slope"] * slope_n
@@ -338,8 +359,9 @@ def _zonify(raster, n_zones, w_mode, name):
 
 
 def step_4_zonification(cfg, combined_index, topo_index):
-    _print_title(f"4) Jenks classification into {cfg['n_zones']} zones + modal filter")
     w_mode = 2 * cfg["modal_window_px"] + 1
+    _print_title(f"4) Jenks classification into {cfg['n_zones']} zones + "
+                 f"{w_mode}x{w_mode} modal filter")
     classes, breaks = _zonify(combined_index, cfg["n_zones"], w_mode, "combined index")
     topo_classes, _ = _zonify(topo_index, cfg["n_zones"], w_mode, "topographic index")
     return classes, topo_classes, breaks
@@ -498,7 +520,16 @@ def step_6_charts(cfg, field, elev, classes, transform_utm, crs_utm, diff_raster
     figs["p1"] = fig
 
     # --- p2: VRA map (class raster -> dissolved polygons) -------------------
-    zones_gdf = gu.rasterize_to_polygons(classes, transform_utm, crs_utm, field_col="zone_id")
+    zones_gdf = gu.rasterize_to_polygons(
+        classes, transform_utm, crs_utm, field_col="zone_id",
+        simplify_tolerance=cfg["polygon_simplify_tolerance_m"],
+        smooth_buffer=cfg["polygon_smooth_buffer_m"],
+    )
+    # `field` comes in cfg["processing_crs"] (EPSG:4326), but zones_gdf is
+    # already in crs_utm (meters) from rasterize_to_polygons above. Both
+    # geometries must share a CRS before comparing/filling gaps between them.
+    field_utm = field.to_crs(crs_utm)
+    zones_gdf = gu.fill_zone_gaps(zones_gdf, field_utm, field_col="zone_id")
     zones_gdf["zone_label"] = [labels[z - 1] for z in zones_gdf["zone_id"]]
     total_input = field_stats["input_kg"].sum()
     w = cfg["weights"]
@@ -518,7 +549,7 @@ def step_6_charts(cfg, field, elev, classes, transform_utm, crs_utm, diff_raster
               f"{w['ndvi']}*NDVI  |  Total input: {total_input:.1f} kg",
               ha="center", fontsize=9)
     handles = [mpatches.Patch(color=ZONE_COLORS[e], label=e) for e in labels]
-    ax.legend(handles=handles, title="Zone", loc="upper left", frameon=True)
+    ax.legend(handles=handles, title="Zone", loc="upper right", frameon=True)
     fig.tight_layout()
     _save(fig, "p2_vra_zone_map.png", folder)
     figs["p2"] = fig
@@ -570,6 +601,11 @@ def step_6_charts(cfg, field, elev, classes, transform_utm, crs_utm, diff_raster
     _plot_raster(fig, ax, diff_raster, transform_utm, "bwr",
                  "Zonification discrepancy: combined index vs. topo",
                  vmin=-2, vmax=2, cbar_label="Class difference (combined - topo)")
+    # White pixels mean "no class difference" (perfect agreement) only *inside*
+    # the field; outside the field they simply mean "no data". Drawing the
+    # field boundary makes that distinction visible instead of leaving both
+    # cases indistinguishable white.
+    field_utm.boundary.plot(ax=ax, color="#4a4a4a", linewidth=0.8)
     fig.tight_layout()
     _save(fig, "p7_combined_vs_topo_discrepancy.png", folder)
     figs["p7"] = fig
@@ -700,10 +736,16 @@ def step_7_report(cfg, figs, ndvi_file_name, breaks, crosstab, agreement,
             ("p", f"- Field: {cfg['field']}."),
             ("h1", "3. Method"),
             ("p", f"Combined index = {w['elevation']}*Elev + {w['slope']}*Slope + "
-                  f"{w['ndvi']}*NDVI (min-max normalized layers). Classification by "
-                  f"natural Jenks breaks into {cfg['n_zones']} zones and a modal filter "
+                  f"{w['ndvi']}*NDVI (min-max normalized layers), Gaussian-smoothed "
+                  f"(sigma={cfg['combined_gaussian_sigma']}) before classification. "
+                  f"Classification by natural Jenks breaks into {cfg['n_zones']} zones "
+                  f"and a modal filter "
                   f"(window {2 * cfg['modal_window_px'] + 1}x{2 * cfg['modal_window_px'] + 1}) "
-                  f"for generalization. Grid processing in {cfg['processing_crs']} and "
+                  f"for spatial generalization. After vectorization, zone boundaries are "
+                  f"rounded with a morphological closing+opening pass "
+                  f"({cfg['polygon_smooth_buffer_m']} m buffer) and simplified "
+                  f"({cfg['polygon_simplify_tolerance_m']} m tolerance) for a cleaner "
+                  f"cartographic output. Grid processing in {cfg['processing_crs']} and "
                   f"area calculation in a UTM CRS."),
         ])
 

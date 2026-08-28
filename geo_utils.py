@@ -22,7 +22,7 @@ from rasterio import features
 from rasterio.crs import CRS
 from rasterio.transform import array_bounds
 from rasterio.warp import calculate_default_transform, reproject, Resampling
-from scipy.ndimage import uniform_filter
+from scipy.ndimage import gaussian_filter, uniform_filter
 from shapely.geometry import shape
 
 
@@ -170,6 +170,18 @@ def smooth_index(a, window, fill_passes):
     return smoothed
 
 
+def gaussian_smooth(a, sigma):
+    """Applies Gaussian smoothing while ignoring NaN values in each window."""
+    if sigma <= 0:
+        return a.copy()
+    valid = np.isfinite(a)
+    values = gaussian_filter(np.where(valid, a, 0.0), sigma=sigma, mode="constant", cval=0.0)
+    weights = gaussian_filter(valid.astype(np.float64), sigma=sigma, mode="constant", cval=0.0)
+    output = np.full_like(a, np.nan)
+    np.divide(values, weights, out=output, where=weights > 0)
+    return output
+
+
 def modal_filter(classes, w, n_classes):
     """
     w x w modal filter for classes 1..n_classes: replaces each pixel with the
@@ -235,10 +247,49 @@ def classify_by_breaks(a, breaks):
 # -----------------------------------------------------------------------------
 # Zone vectorization
 # -----------------------------------------------------------------------------
-def rasterize_to_polygons(classes, transform, crs, field_col="zone_id"):
+def smooth_polygons(geometry, smooth_buffer):
+    """
+    Morphological smoothing of polygon edges: a closing pass (dilate then
+    erode) followed by an opening pass (erode then dilate), both with round
+    joins. This rounds off the staircase edges left by raster-to-vector
+    conversion (closing fills small notches / smooths convex jaggedness;
+    opening removes small protrusions / smooths concave jaggedness) without
+    touching which class each area was assigned in the source raster -
+    smooth_buffer only reshapes the boundary that was already decided by
+    the classification, it does not reclassify anything.
+    `smooth_buffer` is in the geometry's CRS linear units (e.g. meters in a
+    UTM CRS). A good starting point is 1-2x the raster's pixel size.
+    """
+    if smooth_buffer <= 0:
+        return geometry
+    return (
+        geometry
+        .buffer(smooth_buffer, join_style=1)
+        .buffer(-smooth_buffer, join_style=1)
+        .buffer(-smooth_buffer, join_style=1)
+        .buffer(smooth_buffer, join_style=1)
+    )
+
+
+def rasterize_to_polygons(classes, transform, crs, field_col="zone_id",
+                           simplify_tolerance=0.0, smooth_buffer=0.0):
     """
     Converts the class raster into dissolved polygons per class.
     Returns a GeoDataFrame with column `field_col` and the raster's CRS.
+
+    `smooth_buffer` (optional): if > 0, applies `smooth_polygons` to round
+    off the raster-to-vector staircase edges before simplification. This is
+    purely a cartographic/visual generalization step - the zone each patch
+    belongs to was already fixed by the classified raster; smoothing only
+    reshapes its boundary.
+    `simplify_tolerance` (optional): Douglas-Peucker vertex reduction,
+    applied after smoothing, to keep polygon files lighter.
+
+    Note: since `smooth_buffer` is applied independently per class, the
+    erosion pass of neighboring zones can shrink by slightly different
+    amounts along a shared border, leaving thin unclassified gaps between
+    zones. Run the result through `fill_zone_gaps` (with the field polygon)
+    if you need a gap-free zone map for cartographic output.
     """
     valid = np.isfinite(classes)
     columns = [field_col, "geometry"]
@@ -259,7 +310,53 @@ def rasterize_to_polygons(classes, transform, crs, field_col="zone_id"):
     gdf = gpd.GeoDataFrame(results, columns=columns, geometry="geometry", crs=crs)
     dissolved = gdf.dissolve(by=field_col, as_index=False)
     dissolved["geometry"] = dissolved.geometry.buffer(0)
+    if smooth_buffer > 0:
+        dissolved["geometry"] = smooth_polygons(dissolved.geometry, smooth_buffer)
+    if simplify_tolerance > 0:
+        dissolved["geometry"] = dissolved.geometry.simplify(
+            simplify_tolerance, preserve_topology=True
+        )
     return dissolved
+
+
+def fill_zone_gaps(zones_gdf, field, field_col="zone_id"):
+    """
+    Post-processes independently-smoothed zones (smooth_polygons applied
+    per class in rasterize_to_polygons): fills the micro-gaps left between
+    neighboring zones by assigning each gap to whichever zone it shares the
+    most border length with. This does not reclassify anything - it only
+    closes the thin unclassified slivers produced by each polygon's
+    independent buffer erosion pass.
+
+    `zones_gdf`: already-smoothed GeoDataFrame (one row per zone), with
+    column `field_col` and geometry in the same CRS as `field`.
+    `field`: field boundary GeoDataFrame, same CRS as `zones_gdf`.
+    """
+    union_zones = zones_gdf.geometry.union_all()
+    field_union = field.geometry.union_all()
+    gaps = field_union.difference(union_zones)
+
+    if gaps.is_empty:
+        return zones_gdf
+
+    gap_polys = [gaps] if gaps.geom_type == "Polygon" else list(gaps.geoms)
+    zones_gdf = zones_gdf.copy()
+
+    for gap in gap_polys:
+        # discard sub-millimeter geometric noise
+        if gap.area < 1e-8:
+            continue
+        best_idx, best_len = None, -1
+        for idx, geom in zones_gdf.geometry.items():
+            shared = gap.buffer(1e-6).intersection(geom.buffer(1e-6)).length
+            if shared > best_len:
+                best_len, best_idx = shared, idx
+        if best_idx is not None:
+            zones_gdf.loc[best_idx, "geometry"] = (
+                zones_gdf.loc[best_idx, "geometry"].union(gap)
+            )
+
+    return zones_gdf
 
 
 # -----------------------------------------------------------------------------

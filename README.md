@@ -50,10 +50,12 @@ generation.
    NDVI → bilinear resampling to DEM grid → 5×5 focal mean →
    10 hole-filling passes → mask.
 3. **Weighted combined index** (min-max normalized layers):
-   `0.35·Elev + 0.15·Slope + 0.50·NDVI`, and a topographic-only reference index
-   `0.70·Elev + 0.30·Slope`. Reprojected to UTM for area measurement.
+  `0.35·Elev + 0.15·Slope + 0.50·NDVI`, followed by Gaussian smoothing
+  (sigma = 1), and a topographic-only reference index `0.70·Elev + 0.30·Slope`.
+  Reprojected to UTM for area measurement.
 4. **Jenks classification** into 3 zones (Low / Medium / High) + **modal filter**
-   (7×7 window) for generalization.
+  (9×9 window) for generalization. Final management polygons are simplified
+  with a 1 m topology-preserving tolerance for cleaner map edges.
 5. **Comparison** of combined vs. topographic-only zonification (cross-table,
    % spatial agreement, discrepancy map).
 6. **VRA prescription**: 30/60/100 kg/ha doses by zone, total input and cost.
