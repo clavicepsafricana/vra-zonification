@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 # © 2026 Agustín Medina — Raster Agro (rasteragro.com)
 # Shared for portfolio purposes only. All rights reserved.
 #
@@ -72,12 +72,12 @@ CONFIG = {
     "slope_focal_window": 7,          # 7x7 moving average over slope
     "average_radius_px": 2,           # NDVI: 2 -> 5x5 window
     "filling_passes": 10,             # NDVI: hole-filling passes
-    "modal_window_px": 6,             # modal filter radius: 6 -> 13x13 window
-    "combined_gaussian_sigma": 2.0,   # Gaussian smoothing before Jenks cuts
+    "modal_window_px": 5,                    # 11x11 (subio de 9x9 (antes 9x9))
+    "combined_gaussian_sigma": 0.0,          # sigue desactivado
     "combined_fill_window": 5,        # 5x5 window used to close residual NaN gaps
-    "combined_fill_passes": 5,        # fill passes (e.g. leftover cloud-shadow gaps in NDVI)
-    "polygon_simplify_tolerance_m": 3.0,   # post-smoothing vertex reduction in UTM
-    "polygon_smooth_buffer_m": 25.0,       # morphological edge rounding in UTM (~1x DEM pixel)
+    "combined_fill_passes": 0,               # sigue desactivado
+    "polygon_simplify_tolerance_m": 2.0,     # subio de 1.5 (antes 1.5)
+    "polygon_smooth_buffer_m": 16.0,         # subi� de 12.0
     # --- prescription / costs -----------------------------------------------
     "input_price": 1.5,                                    # USD/kg
     "vra_doses": {"Low": 30, "Medium": 60, "High": 100},    # kg/ha by zone

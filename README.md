@@ -22,7 +22,7 @@ application (VRA) dose-prescription map from that zonification.
   classified it into 3 management zones using natural Jenks breaks, with a
   modal filter to generalize the map.
 - Calculated area per zone (in UTM) and compared a purely topographic
-  zonification against one that incorporates NDVI (33% spatial agreement
+  zonification against one that incorporates NDVI (49.4% spatial agreement
   between the two).
 - Ran statistical analysis: Spearman correlation between elevation and
   NDVI, and a Kruskal-Wallis test for NDVI differences across zones.
@@ -32,7 +32,7 @@ application (VRA) dose-prescription map from that zonification.
 **Notable finding:** the statistical analysis did not confirm the initial
 hypothesis (that higher ground would show better NDVI due to less
 waterlogging) — the Spearman correlation between elevation and NDVI was
-negative (rho = -0.34, p < 0.001), even though NDVI differences between
+negative (rho = -0.085, p < 0.001), even though NDVI differences between
 zones were highly significant (Kruskal-Wallis, p < 0.001). This illustrates
 a key point of the analysis: a combined zonification that includes NDVI is
 not the same as a purely topographic one, and results need field validation
@@ -50,12 +50,14 @@ generation.
    NDVI → bilinear resampling to DEM grid → 5×5 focal mean →
    10 hole-filling passes → mask.
 3. **Weighted combined index** (min-max normalized layers):
-  `0.35·Elev + 0.15·Slope + 0.50·NDVI`, followed by Gaussian smoothing
-  (sigma = 1), and a topographic-only reference index `0.70·Elev + 0.30·Slope`.
-  Reprojected to UTM for area measurement.
+  `0.35·Elev + 0.15·Slope + 0.50·NDVI`, followed by optional Gaussian
+  smoothing (disabled in the default config, sigma = 0), and a topographic-only
+  reference index `0.70·Elev + 0.30·Slope`. Reprojected to UTM for area
+  measurement.
 4. **Jenks classification** into 3 zones (Low / Medium / High) + **modal filter**
-  (9×9 window) for generalization. Final management polygons are simplified
-  with a 1 m topology-preserving tolerance for cleaner map edges.
+  (11×11 window) for generalization. Final management polygons are rounded
+  with a 16 m morphological closing+opening pass and simplified with a 2 m
+  topology-preserving tolerance for cleaner map edges.
 5. **Comparison** of combined vs. topographic-only zonification (cross-table,
    % spatial agreement, discrepancy map).
 6. **VRA prescription**: 30/60/100 kg/ha doses by zone, total input and cost.
